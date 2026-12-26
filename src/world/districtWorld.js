@@ -700,15 +700,8 @@ export class DistrictWorld {
       }
     }
 
-    /* The first frame has to be complete -- streaming the world in around a
-       stationary player at the start looks like a bug, not like streaming.
-       After that, a build is a GENERATOR pumped for at most BUILD_MS a frame:
-       the queue kept five chunks from landing on one frame, but a single
-       chunk was still 40-70ms of roads, massing, dressing and instancing in
-       one gulp — a felt steering hitch at exactly the moment you cross a
-       boundary at speed. The group only enters the scene when its generator
-       finishes, so nobody ever sees half a chunk. */
-    // Drop abandoned work before resuming its generator, including after a warp.
+    // During the aerial load, publish complete chunks between frames.
+    // Tools and direct starts still get a synchronous initial build.
     let released = false;
     const active = this.building;
     if (active && !retain(active.cx, active.cz, active.k)) {
@@ -716,7 +709,10 @@ export class DistrictWorld {
       this.building = null;
       released = true;
     }
-    const budget = wasPrimed ? BUILD_MS : Infinity;
+    // On very slow GPUs finish one block per submission, so an expensive
+    // render is never repeated many times for the same unfinished block.
+    const wholeBlock = this.previewBuild && (!this.chunks.size || this.slowPreview);
+    const budget = wasPrimed ? BUILD_MS : this.previewBuild && !wholeBlock ? 12 : Infinity;
     const t0 = performance.now();
     while (performance.now() - t0 < budget) {
       if (!this.building) {
@@ -768,7 +764,7 @@ export class DistrictWorld {
         this.pending.delete(b.k);
         this.building = null;
         // Hard cap of 1 chunk build in flight/completed per frame when primed to prevent burst overruns
-        if (wasPrimed) break;
+        if (wasPrimed || wholeBlock) break;
       }
     }
     // what the budget line in the stats HUD actually promises: the time THIS
@@ -776,7 +772,7 @@ export class DistrictWorld {
     // prime (budget Infinity, hidden behind the loading screen) is excluded.
     const slice = performance.now() - t0;
     if (wasPrimed && slice > 0.2 && this.onChunkBuilt) this.onChunkBuilt(slice);
-    this.primed = true;
+    this.primed = wasPrimed || (!this.building && !this.queue.length);
     /* Dressing is visible only in the near ring. Props are small, numerous and
        the single biggest contributor to the draw count; at 400m they are a few
        pixels each and cost exactly as much as they do at 10m. One boolean per
@@ -789,7 +785,7 @@ export class DistrictWorld {
       this.camera.updateMatrixWorld();
       _frustum.setFromProjectionMatrix(_pv.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse), this.camera.coordinateSystem);
       for (const [k, g] of this.chunks) {
-        const [a, b] = k.split(',').map(Number);
+        const [a, b] = g.userData.chunkCell ??= k.split(',').map(Number);
         const d = Math.max(Math.abs(a - ix), Math.abs(b - iz));
         if (d <= 1) { g.visible = true; continue; }
         _box.min.set(a * CHUNK, -6, b * CHUNK); _box.max.set((a + 1) * CHUNK, 140, (b + 1) * CHUNK);
@@ -798,11 +794,11 @@ export class DistrictWorld {
     }
     // the Regent street wall casts its detailed shadow from the chunk you stand in only (the box proxies cast the far ones)
     for (const [key, r] of this.regentMeshes) {
-      const [a, b] = key.split(',').map(Number);
+      const [a, b] = r.chunkCell ??= key.split(',').map(Number);
       r.mesh.castShadow = Math.max(Math.abs(a - ix), Math.abs(b - iz)) === 0;
     }
     for (const [key, g] of this.propGroups) {
-      const [a, b] = key.split(',').map(Number);
+      const [a, b] = g.userData.chunkCell ??= key.split(',').map(Number);
       const d = Math.max(Math.abs(a - ix), Math.abs(b - iz));
       const wasVisible = g.visible;
       g.visible = d <= this.propRadius;
@@ -865,7 +861,7 @@ export class DistrictWorld {
       }
     }
     for (const [k, g] of this.chunks) {
-      const [a, b] = k.split(',').map(Number);
+      const [a, b] = g.userData.chunkCell ??= k.split(',').map(Number);
       if (!retain(a, b, k)) {
         this.#releaseChunk(k, g);
         released = true;

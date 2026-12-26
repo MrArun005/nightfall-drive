@@ -51,6 +51,10 @@ body.photo #gameplay-prompt-bar, body.photo #wanted, body.photo #ammo, body.phot
       @media (max-width:900px){#boot .art{background-image:url(/boot/splash-phone.jpg)}}
       @keyframes bdrift{from{transform:scale(1.02)}to{transform:scale(1.12) translate(-1.5%,-1%)}}
       @media (prefers-reduced-motion:reduce){#boot .art{animation:none}}
+      #boot.aerial{background:transparent}
+      #boot.aerial .art{opacity:0;transition:opacity .35s}
+      #boot.aerial::before{background:linear-gradient(20deg,#04060cf5,transparent 75%)}
+      body:has(#boot.aerial) > :not(#gl,#boot,#rotate){visibility:hidden}
       #boot.out{opacity:0;pointer-events:none;transition:opacity .8s ease}
       #boot::before{content:"";z-index:1;position:absolute;inset:0;background:linear-gradient(90deg,rgba(4,6,12,.92) 0%,rgba(4,6,12,.62) 42%,rgba(4,6,12,.08) 75%),
         linear-gradient(0deg,rgba(4,6,12,.85) 0%,rgba(4,6,12,0) 45%)}

@@ -222,9 +222,9 @@ const armBootStall = () => {
        across the map a moment later. Until the district lands it only says
        so and waits again. */
     let waiting = true;   // a `let` read before its line runs (a top-level await still pending) throws: that is 'not landed yet'
-    try { waiting = !districtRef && !districtFailed; } catch { /* TDZ */ }
+    try { waiting = !districtFailed && (!districtRef || (world.previewBuild && !world.primed)); } catch { /* TDZ */ }
     if (waiting) {
-      if (bootMsg) bootMsg.textContent = 'Still loading the city…';
+      if (bootMsg && !boot.classList.contains('aerial')) bootMsg.textContent = 'Still loading the city…';
       armBootStall();
       return;
     }
@@ -2069,6 +2069,7 @@ Promise.all([districtReady, catalogueReady, moduleReady, kitReady]).then(async (
   car.yaw = spawnYaw;
   car.y = (world.district?.elevationAt?.(spawnX, spawnZ) ?? groundHeightAt(spawnX, spawnZ)) + 0.62;
   car.vx = 0; car.vz = 0; car.speed = 0; car.yawRate = 0;
+  world.previewBuild = !!boot;
   world.update(car.x, car.z);
   if (hero) {
     const gy = world.district?.elevationAt?.(spawnX, spawnZ) ?? groundHeightAt(spawnX, spawnZ);
@@ -3165,6 +3166,9 @@ traffic.cars.forEach((t) => traffic.spawn(t, car, true));
 let lastTime = performance.now();
 let worldTime = 0;      // shared by the signals and the cars that obey them
 const STEP = 1 / 120;
+const MAX_STEPS = 12;
+let droneTime = 0;
+const steadyView = matchMedia('(prefers-reduced-motion: reduce)').matches;
 let physicsAccumulator = 0;
 let frames = 0, elapsed = 0;
 
@@ -3246,9 +3250,9 @@ function frameBody() {
   const now = performance.now();
   const rawDt = (now - lastTime) / 1000;
   if (bench) benchTick(rawDt);
-  if (pixels && started && !titleOn && pixels.frame(rawDt * 1000)) { dispatchEvent(new Event('resize')); console.info(`pixels: ${(renderer.domElement.width * renderer.domElement.height / 1e6).toFixed(1)} MP now`); }   // frames are late: one rung fewer pixels
+  if (pixels && !boot && started && !titleOn && pixels.frame(rawDt * 1000)) { dispatchEvent(new Event('resize')); console.info(`pixels: ${(renderer.domElement.width * renderer.domElement.height / 1e6).toFixed(1)} MP now`); }   // frames are late: one rung fewer pixels
   if (slowWatch?.frame(rawDt)) offerHigh();
-  let dt = Math.min(rawDt, 8 * STEP);
+  let dt = Math.min(rawDt, MAX_STEPS * STEP);
   /* Hit-stop (2026-09-25): a big crash holds the world at a quarter speed
      for ~0.1 s, then eases back over 0.2 s -- the beat that makes an impact
      read as heavy instead of as a bump. Real time drives it, so it cannot
@@ -3404,16 +3408,9 @@ function frameBody() {
   physicsAccumulator += dt;
   let guard = 0;
   if (!activeVehicle || activeVehicle === carVehicle) {
-    /* guard 8, not 4. Four steps of 1/120 is 33.3 ms of simulated time, so at
-       any frame slower than 30 fps the simulation could not keep up with the
-       clock: it fell behind by the difference every frame and the car crawled
-       in slow motion while the world did not -- "frame by frame rather than
-       racing". Eight covers down to 15 fps. The guard is there to stop a
-       death spiral, and stepVehicle costs 1.8 us (measured, 120k steps), so
-       eight of them is 14 us a frame -- the spiral it was guarding against
-       does not exist. */
+    // Cover sustained 10 fps while bounding catch-up after stalls.
     let walled = false;
-    while (physicsAccumulator >= STEP && guard++ < 8) {
+    while (physicsAccumulator >= STEP && guard++ < MAX_STEPS) {
       if (steeringKey !== null) {
         car.steerTarget = driveSteer(car.steerTarget,steeringKey,car.speed,STEP/focusScale);
       }
@@ -3796,6 +3793,16 @@ traffic.honk = (x, z) => {   // a stuck driver's horn, panned and faded from whe
     } else if (titleOn) titleCamera(dt, currentVehicle);
     storyCast?.frame(camera, sceneYou());                                  // while one of the cast talks to you, the lens is theirs
   }
+  // Use the existing scene pass. Keep streaming centred on the spawn.
+  if (boot && districtRef && world.previewBuild && !warming && !districtFailed) {
+    world.slowPreview = rawDt > 0.15;
+    if (!steadyView) droneTime += Math.min(rawDt, 0.1);
+    const angle = 0.65 + droneTime * 0.11;
+    const radius = 128 + 32 * Math.exp(-droneTime / 5);
+    camera.position.set(playerTarget.x + radius * Math.cos(angle),
+      playerTarget.y + 112, playerTarget.z + radius * Math.sin(angle));
+    camera.lookAt(playerTarget.x, playerTarget.y + 8, playerTarget.z);
+  }
   // the HUD fades out with an idle orbit (car or foot) and back in with the first input: one injected rule, a body class
   if (idleCam !== idleCamShown) {
     idleCamShown = idleCam;
@@ -3900,10 +3907,10 @@ traffic.honk = (x, z) => {   // a stuck driver's horn, panned and faded from whe
   grade.setDrops(DAY ? 0 : chase.mode >= 2 ? 1.2 : 0.68);
   const speedRatio = Math.min(1, (Math.abs(car.fwdSpeed || 0) / 42)) * (car.nosActive ? 1.35 : 0.85);
   grade.setSpeed?.(speedRatio);
-  const streamX = photo?.on ? camera.position.x : currentVehicle.x;
-  const streamZ = photo?.on ? camera.position.z : currentVehicle.z;
-  const streamVx = photo?.on ? 0 : (currentVehicle.vx || 0);
-  const streamVz = photo?.on ? 0 : (currentVehicle.vz || 0);
+  const streamX = photo?.on ? camera.position.x : playerTarget.x;
+  const streamZ = photo?.on ? camera.position.z : playerTarget.z;
+  const streamVx = photo?.on ? 0 : (playerTarget.vx || 0);
+  const streamVz = photo?.on ? 0 : (playerTarget.vz || 0);
   closet.preview(camera);
   mark('stream-start');
   world.update(streamX, streamZ, streamVx, streamVz);
@@ -3962,11 +3969,13 @@ traffic.honk = (x, z) => {   // a stuck driver's horn, panned and faded from whe
      session and every pipeline compiled mid-game, one hitch at a time. Once
      the world is ready it warms, overlay or not. */
   if (boot && !warming && districtRef && world.chunks) {   // the loader's last phase: the first ring of city blocks, counted
-    const ring = (2 * (Q.streamRadius ?? 1) + 1) ** 2, n = Math.min(ring, world.chunks.size);
-    if (n !== frame.bootChunks) { frame.bootChunks = n; setBootProgress(70 + Math.round((n / ring) * 25), `Building city blocks… ${n}/${ring}`); }
+    const n = world.chunks.size, ring = n + world.pending.size;
+    if (n && world.previewBuild) boot.classList.add('aerial');
+    if (ring && n !== frame.bootChunks) { frame.bootChunks = n; setBootProgress(70 + Math.round((n / ring) * 25), `Building city blocks… ${n}/${ring}`); }
   }
   if (!warming && (world.primed ?? true) && (districtRef || districtFailed)) {
     warming = true;
+    boot?.classList.remove('aerial');
     // The visible scene has already rendered. On lighter presets, skip the
     // extra compile of hidden effects and vehicles. First use may hitch.
     const precompile = Q.precompile || new URLSearchParams(location.search).has('precompile');

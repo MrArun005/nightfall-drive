@@ -7,9 +7,8 @@
  * starts at 2.6 MP) and walks down while frames are really late. ULTRA 4K does
  * not come here: that one is 3,840 because you asked for it.
  *
- * A step that does not make frames shorter was not the pixels' fault: back up,
- * and stay. Never up otherwise, for each step rebuilds the render targets. The
- * rung is remembered for three days. The phone has its own (phone/pixels.js).
+ * After sustained smooth frames, probe a sharper rung. A failed probe
+ * rolls back and delays the next attempt to avoid repeated reallocations.
  */
 export const RUNGS = [8.3e6, 4.6e6, 2.6e6, 1.5e6, 0.95e6];
 export const LATE_MS = 20;
@@ -24,7 +23,7 @@ const pace = (a) => { const s = a.slice().sort((x, y) => x - y), n = Math.max(1,
 
 export class ScreenPixels {
   constructor({ lite = false, key = 'auto', store = globalThis.localStorage, now = Date.now() } = {}) {
-    this.key = `hb.px.${key}`; this.store = store; this.at = lite ? LITE_START : 0; this.done = false; this.before = 0;
+    this.key = `hb.px.${key}`; this.store = store; this.at = lite ? LITE_START : 0; this.cooldown = 0; this.done = false; this.before = 0;
     try { const s = JSON.parse(store.getItem(this.key)); if (RUNGS[s?.at] && now - s.t < KEEP) this.at = s.at; } catch { /* none yet, or private mode */ }
     this.reset();
   }
@@ -34,17 +33,35 @@ export class ScreenPixels {
     return k;
   }
   /** Frames from before a pause, a resize or a step say nothing about the next ones. */
-  reset() { this.ms = []; this.sum = 0; this.wait = SETTLE; }
+  reset() { this.smooth = 0; this.ms = []; this.sum = 0; this.wait = SETTLE; }
   #go(at, now) { this.at = at; this.reset(); try { this.store.setItem(this.key, JSON.stringify({ at, t: now })); } catch { /* private mode */ } return true; }
   /** One frame took `ms`. True when the budget changed: resize now. */
   frame(ms, now = Date.now()) {
-    if (this.done || !(ms > 0) || ms > 1000) return false;     // over a second: a menu, a tab in the background
+    if (!(ms > 0) || ms > 1000) return false;     // over a second: a menu, a tab in the background
+    this.cooldown = Math.max(0, this.cooldown - ms);
     if (this.wait > 0) { this.wait -= ms; return false; }
     this.ms.push(ms); this.sum += ms;
     if (this.ms.length < FRAMES && (this.sum < MOST || this.ms.length < FEWEST)) return false;
     const m = pace(this.ms), was = this.before;
     this.ms = []; this.sum = this.before = 0;
     if (was && m > was * 0.95) { this.done = true; return this.#go(this.from, now); }
+    if (this.probe != null) {
+      const previous = this.probe;
+      this.probe = null;
+      if (m > LATE_MS) {
+        this.cooldown = 60000;
+        return this.#go(previous, now);
+      }
+    }
+    this.smooth = m <= 17.5 ? this.smooth + 1 : 0;
+    if (this.smooth >= 6 && !this.cooldown) {
+      this.done = false;
+      if (this.at > 0 && this.shown >= RUNGS[this.at] * 0.99) {
+        this.probe = this.at;
+        return this.#go(this.at - 1, now);
+      }
+    }
+    if (this.done) return false;
     if (m <= LATE_MS) return false;
     let next = this.at + 1;
     while (next < RUNGS.length - 1 && RUNGS[next] > (this.shown ?? Infinity) * 0.8) next++;      // a rung the panel never reached changes nothing
